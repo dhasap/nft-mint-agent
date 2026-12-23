@@ -19,9 +19,13 @@ import * as path from 'path';
 import { randomBytes } from 'crypto';
 import { Config, CHAIN_IDS } from '../config';
 
-const STATE_FILE = path.join(process.cwd(), 'data', 'signing_proxy.json');
-const LOG_FILE = path.join(process.cwd(), 'data', 'signing_proxy.log');
-const TUNNEL_LOG = path.join(process.cwd(), 'data', 'signing_proxy_tunnel.log');
+// Resolve from the package root (dist/browser -> ../..), not process.cwd(), so
+// it works when an MCP host starts the server from another directory.
+const ROOT_DIR = path.resolve(__dirname, '..', '..');
+const DATA_DIR = path.join(ROOT_DIR, 'data');
+const STATE_FILE = path.join(DATA_DIR, 'signing_proxy.json');
+const LOG_FILE = path.join(DATA_DIR, 'signing_proxy.log');
+const TUNNEL_LOG = path.join(DATA_DIR, 'signing_proxy_tunnel.log');
 
 export interface SigningProxyState {
   pid: number;
@@ -56,7 +60,6 @@ export function getSigningProxyStatus(): { running: boolean; state: SigningProxy
   if (!s) return { running: false, state: null };
   // Check both the server and tunnel processes.
   const serverAlive = isAlive(s.pid);
-  const tunnelAlive = s.cloudflaredPid ? isAlive(s.cloudflaredPid) : false;
   return { running: serverAlive, state: s };
 }
 
@@ -147,13 +150,14 @@ export async function startSigningProxy(opts: {
     PATH: process.env.PATH || '',
   };
 
+  fs.mkdirSync(DATA_DIR, { recursive: true });
   const logFd = fs.openSync(LOG_FILE, 'a');
   fs.appendFileSync(LOG_FILE, `\n--- signing proxy start ${new Date().toISOString()} ---\n`);
-  const child = spawn('node', [path.join(process.cwd(), 'dist', 'browser', 'proxy-server.js')], {
+  const child = spawn(process.execPath, [path.join(ROOT_DIR, 'dist', 'browser', 'proxy-server.js')], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
     env: serverEnv,
-    cwd: process.cwd(),
+    cwd: ROOT_DIR,
   });
   child.unref();
 

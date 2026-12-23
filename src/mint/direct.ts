@@ -175,7 +175,11 @@ export class DirectMinter {
         // Respect user-provided maxGasPriceGwei cap
         const userMaxFee = ethers.parseUnits(Math.min(maxGasPriceGwei, this.config.maxGasPriceGwei).toString(), 'gwei');
         const maxFeePerGas = gasOverrides.maxFeePerGas > userMaxFee ? userMaxFee : gasOverrides.maxFeePerGas;
-        const maxPriorityFeePerGas = gasOverrides.maxPriorityFeePerGas;
+        // The tip can never exceed maxFee (node rejects such a tx), so cap it after
+        // the user cap may have lowered maxFee.
+        const maxPriorityFeePerGas = gasOverrides.maxPriorityFeePerGas > maxFeePerGas
+          ? maxFeePerGas
+          : gasOverrides.maxPriorityFeePerGas;
 
         let estimatedGas: bigint;
         if (gasLimit) {

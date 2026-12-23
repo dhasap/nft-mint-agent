@@ -5,6 +5,51 @@ Format based on [Keep a Changelog](https://keepachangelog.com/); versioning foll
 
 ## [Unreleased]
 
+## [3.5.0] - 2026-12-23
+
+### Security
+- **Removed the "embedded" browser mode.** It put raw private keys into the injected page
+  script, which was also returned in tool output (and so in agent transcripts/logs).
+  `browser_mint` now always uses the signing proxy; `generateBrowserMintScripts` throws
+  without one. The unused in-page guard, the ethers CDN loader and the dead
+  `generateMintDetectionScript` (which used the contract address as an RPC URL) are gone.
+- **Signing proxy is localhost-only by default.** `start_signing_proxy` / `browser_mint`
+  open a public cloudflared tunnel only with `publish:true` (was on by default). Cloud
+  browsers use the bridge flow. Token check is now constant-time.
+- `bridge-client.mjs` URL-encodes the token and can read it from `data/signing_proxy.json`
+  (no need to pass it on the command line).
+
+### Fixed
+- **Listing (Seaport):** signed orders were always invalid. Now uses the Seaport 1.6
+  address, includes `counter` in the EIP-712 type (read via `getCounter`), adds the
+  collection's required fees, approves the OpenSea conduit instead of Seaport, and posts to
+  `POST /api/v2/orders/{chain}/seaport/listings` with `protocol_address`.
+- **fast-mint RBF:** tracks every broadcast hash for the nonce, so an earlier version that
+  mines is reported as success; stops RBF when the gas cap leaves no room for a valid
+  (>=10%) replacement; a plain "transaction underpriced" is no longer treated as success;
+  a benign RPC answer no longer hides a real acceptance from another RPC.
+- **fast-mint `--qty max`:** a wallet that already hit its per-wallet limit is skipped
+  instead of aborting every wallet.
+- fast-mint warns when the max-fee cap is at/below the base fee (tx could never be included).
+- fast-mint: the old positional form (always failed for lack of a contract) now gives a
+  clear usage error.
+- Scheduler: `saleStartTime()` / `mintStart()` probes now work (were missing from the ABI);
+  jobs left in `executing` after a crash are marked failed; job and proxy state files are
+  resolved from the package root instead of `process.cwd()`.
+- Signing proxy launcher uses the package root and the current Node binary.
+- `mint_nft`: priority fee is capped at the (possibly user-capped) max fee.
+- Retry helper: numeric `err.code` no longer throws; HTTP status codes match as whole numbers.
+- `browser_mint` message pointed at the wrong script index when `wallet_indices` was not 0-based.
+- `mcp-hermes.mjs` works on Windows (`pathToFileURL`); `mcp.json` points at `mcp-server.mjs`.
+- `src/test.ts`: stray label removed; exits non-zero on failure.
+
+### Changed
+- Scraper and fast-mint identify as `nft-mint-agent` instead of a fake desktop Chrome user agent.
+- Removed "bot" keywords and "competitive" wording; added a **Fair use** section and agent
+  rules: respect each drop's per-wallet limits, allowlists and site protections.
+- Removed one-off personal files (`plop-auto-mint.mjs`, `launch-mints.sh`) and internal
+  workflow notes; replaced hardcoded `/root/...` paths.
+
 ### Added
 - **Signing proxy for browser minting** — private keys NEVER enter the browser.
   `start_signing_proxy` / `stop_signing_proxy` / `get_signing_proxy_status` tools plus

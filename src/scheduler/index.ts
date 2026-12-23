@@ -108,8 +108,9 @@ export interface ScheduledMintJob {
   error?: string;
 }
 
-// Persistence file path
-const PERSISTENCE_DIR = path.join(process.cwd(), 'data');
+// Persistence file path. Resolved from the package root (not process.cwd()) so
+// MCP hosts that launch the server from another directory still find the jobs.
+const PERSISTENCE_DIR = path.join(__dirname, '..', '..', 'data');
 const PERSISTENCE_FILE = path.join(PERSISTENCE_DIR, 'scheduled_jobs.json');
 
 export class MintScheduler {
@@ -202,7 +203,12 @@ export class MintScheduler {
           if (c > this.jobCounter) this.jobCounter = c;
         }
 
-        if (job.status === 'pending') {
+        if (job.status === 'executing') {
+          // The process stopped mid-execution; the outcome is unknown.
+          job.status = 'failed';
+          job.error = 'Interrupted while executing (agent restarted). Check the wallets/tx history before retrying.';
+          console.error(`[MintScheduler] Job ${job.id} was interrupted while executing`);
+        } else if (job.status === 'pending') {
           const delay = job.scheduledTime - now;
           if (delay <= 0) {
             // Expired while we were down — mark as missed
@@ -276,7 +282,13 @@ export class MintScheduler {
     // If not Seadrop, try reading schedule from contract directly
     if (!info.isSeadrop) {
       try {
-        const nft = new Contract(contractAddress, COMMON_MINT_ABI, this.walletManager.getProvider());
+        // saleStartTime()/mintStart() are not in COMMON_MINT_ABI, so without
+        // adding them ethers returns undefined and these probes never run.
+        const nft = new Contract(contractAddress, [
+          ...COMMON_MINT_ABI,
+          'function saleStartTime() view returns (uint256)',
+          'function mintStart() view returns (uint256)',
+        ], this.walletManager.getProvider());
         const stages: MintStage[] = [];
 
         // Try common schedule functions

@@ -28,6 +28,17 @@ describe('gasParamsFrom', () => {
   });
 });
 
+describe('gasParamsFrom — base fee above cap', () => {
+  it('flags belowBaseFee when the cap cannot cover the current base fee', () => {
+    const g = gasParamsFrom(gwei(150), { gasPrice: gwei(150) }, { gasMode: 'normal', maxFeeGwei: '100' });
+    expect(g.belowBaseFee).toBe(true);
+  });
+  it('does not flag a normal gas situation', () => {
+    const g = gasParamsFrom(gwei(15), { gasPrice: gwei(15) }, { gasMode: 'normal', maxFeeGwei: '100' });
+    expect(g.belowBaseFee).toBe(false);
+  });
+});
+
 describe('bumpGas (replace-by-fee)', () => {
   it('raises both maxFee and priority by >=10% (valid EIP-1559 replacement)', () => {
     const prev = { maxFeePerGas: gwei(50), maxPriorityFeePerGas: gwei(5) };
@@ -38,11 +49,17 @@ describe('bumpGas (replace-by-fee)', () => {
   });
 
   it('never exceeds the cap', () => {
-    const prev = { maxFeePerGas: gwei(95), maxPriorityFeePerGas: gwei(5) };
+    const prev = { maxFeePerGas: gwei(80), maxPriorityFeePerGas: gwei(5) };
     const cap = gwei(100);
-    const next = bumpGas(prev, 1.5, cap);
+    const next = bumpGas(prev, 1.5, cap)!;
+    expect(next).not.toBeNull();
     expect(next.maxFeePerGas).toBeLessThanOrEqual(cap);
     expect(next.maxPriorityFeePerGas).toBeLessThanOrEqual(next.maxFeePerGas);
+  });
+
+  it('returns null when the cap leaves no room for a valid >=10% replacement', () => {
+    const prev = { maxFeePerGas: gwei(95), maxPriorityFeePerGas: gwei(5) };
+    expect(bumpGas(prev, 1.5, gwei(100))).toBeNull();
   });
 });
 

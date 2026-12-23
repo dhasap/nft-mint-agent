@@ -8,13 +8,14 @@ const APPROVAL_ABI = [
   'function isApprovedForAll(address owner, address operator) view returns (bool)',
 ];
 
-const SEAPORT_ADDRESSES: Record<number, string> = {
-  1: '0x00000000006c3852cbEf3e08E8dF289169EdE581',
-  8453: '0x00000000006c3852cbEf3e08E8dF289169EdE581',
-  10: '0x00000000006c3852cbEf3e08E8dF289169EdE581',
-  137: '0x00000000006c3852cbEf3e08E8dF289169EdE581',
-  42161: '0x00000000006c3852cbEf3e08E8dF289169EdE581',
-};
+// Seaport 1.6 (same address on every supported EVM chain). OpenSea listings use
+// Seaport 1.6 with OpenSea's conduit, so NFTs must be approved for the CONDUIT,
+// not for Seaport itself.
+const SEAPORT_1_6 = '0x0000000000000068F116a894984e2DB1123eB395';
+const OPENSEA_CONDUIT_KEY = '0x0000007b02230091a7ed01230072f7006a004d60a8d4e71d599b8104250f0000';
+const OPENSEA_CONDUIT = '0x1E0049783F008A0085193E00003D00cd54003c71';
+const SEAPORT_CHAINS = new Set([1, 8453, 10, 137, 42161]);
+const SEAPORT_ABI = ['function getCounter(address offerer) view returns (uint256)'];
 
 export interface ListResult {
   walletIndex: number;
@@ -43,15 +44,15 @@ export class AutoLister {
     error: string | null;
   }> {
     const chainId = this.walletManager.getChainId();
-    const seaportAddress = SEAPORT_ADDRESSES[chainId];
-    if (!seaportAddress) return { success: false, txHash: null, error: `Seaport not supported on chain ${chainId}` };
+    if (!SEAPORT_CHAINS.has(chainId)) return { success: false, txHash: null, error: `Seaport not supported on chain ${chainId}` };
+    const operator = OPENSEA_CONDUIT;
 
     const walletInfo = this.walletManager.getWallet(walletIndex);
     if (!walletInfo) return { success: false, txHash: null, error: `Wallet ${walletIndex} not found` };
 
     try {
       const nft = new Contract(contractAddress, APPROVAL_ABI, walletInfo.nonceManager);
-      const isApproved = await nft.isApprovedForAll(walletInfo.address, seaportAddress);
+      const isApproved = await nft.isApprovedForAll(walletInfo.address, operator);
       if (isApproved) return { success: true, txHash: null, error: null };
 
       // BUG FIX: honor DRY_RUN here too. approveSeaport is reachable directly
@@ -61,8 +62,8 @@ export class AutoLister {
         return { success: true, txHash: '0x_dry_run', error: null };
       }
 
-      const tx = await nft.setApprovalForAll(seaportAddress, true);
-      const receipt = await tx.wait(1);
+      const tx = await nft.setApprovalForAll(operator, true);
+      await tx.wait(1);
       return { success: true, txHash: tx.hash, error: null };
     } catch (err: any) {
       return { success: false, txHash: null, error: err.message?.slice(0, 200) };
@@ -108,7 +109,6 @@ export class AutoLister {
 
     try {
       const chainId = this.walletManager.getChainId();
-      const seaportAddress = SEAPORT_ADDRESSES[chainId];
 
       // Approve first
       const approveResult = await this.approveSeaport(contractAddress, walletIndex);
@@ -141,8 +141,25 @@ export class AutoLister {
   }
 
   /**
-   * BUG-002 FIX: Create a signed Seaport listing via OpenSea API v2.
-   * Signs the order with EIP-712 before posting.
+   * Look up the collection's REQUIRED fees (OpenSea + creator) for a contract.
+   * OpenSea rejects listings that omit required fee consideration items.
+   */
+  private async getRequiredFees(chainName: string, contractAddress: string): Promise<{ bps: bigint; recipient: string }[]> {
+    const headers = { 'X-API-KEY': this.config.openseaApiKey };
+    const c = await axios.get(`https://api.opensea.io/api/v2/chain/${chainName}/contract/${contractAddress}`, { headers, timeout: 20000 });
+    const slug = c.data?.collection;
+    if (!slug) return [];
+    const col = await axios.get(`https://api.opensea.io/api/v2/collections/${slug}`, { headers, timeout: 20000 });
+    const fees: any[] = Array.isArray(col.data?.fees) ? col.data.fees : [];
+    return fees
+      .filter(f => f && f.required && /^0x[a-fA-F0-9]{40}$/.test(String(f.recipient || '')))
+      .map(f => ({ bps: BigInt(Math.round(Number(f.fee) * 100)), recipient: ethers.getAddress(f.recipient) }))
+      .filter(f => f.bps > 0n);
+  }
+
+  /**
+   * Create a signed Seaport 1.6 listing via the OpenSea API v2
+   * (POST /api/v2/orders/{chain}/seaport/listings).
    */
   private async createSignedListingViaAPI(
     contractAddress: string,
@@ -153,21 +170,38 @@ export class AutoLister {
     chainId: number,
   ): Promise<boolean> {
     try {
-      const priceWei = ethers.parseEther(priceEth).toString();
-      const expirationTime = Math.floor(Date.now() / 1000) + (expirationHours * 3600);
+      const priceWei = ethers.parseEther(priceEth);
       const startTime = Math.floor(Date.now() / 1000);
+      const expirationTime = startTime + (expirationHours * 3600);
       const chainName = this.config.chain || 'ethereum';
 
-      // Build Seaport order parameters
+      // Required fees come out of the sale price; the seller gets the rest.
+      const fees = await this.getRequiredFees(chainName, contractAddress);
+      const feeItems = fees.map(f => {
+        const amount = (priceWei * f.bps) / 10000n;
+        return {
+          itemType: 0, token: ethers.ZeroAddress, identifierOrCriteria: '0',
+          startAmount: amount.toString(), endAmount: amount.toString(), recipient: f.recipient,
+        };
+      });
+      const feeTotal = feeItems.reduce((acc, i) => acc + BigInt(i.startAmount), 0n);
+      if (feeTotal >= priceWei) throw new Error('Required fees exceed the listing price');
+      const sellerAmount = (priceWei - feeTotal).toString();
+
+      const seaport = new Contract(SEAPORT_1_6, SEAPORT_ABI, this.walletManager.getProvider());
+      const counter: bigint = await seaport.getCounter(walletInfo.address);
+
+      const consideration = [
+        {
+          itemType: 0, token: ethers.ZeroAddress, identifierOrCriteria: '0',
+          startAmount: sellerAmount, endAmount: sellerAmount, recipient: walletInfo.address,
+        },
+        ...feeItems,
+      ];
+
       const orderParameters = {
         offerer: walletInfo.address,
-        zone: '0x0000000000000000000000000000000000000000',
-        orderType: 0, // FULL_OPEN
-        startTime: String(startTime),
-        endTime: String(expirationTime),
-        zoneHash: '0x0000000000000000000000000000000000000000000000000000000000000000',
-        salt: String(Math.floor(Math.random() * 1e18)),
-        conduitKey: '0x0000007b02230091a7ed01230072f7006a004d60a8d4e71d599b8104250f0000',
+        zone: ethers.ZeroAddress,
         offer: [{
           itemType: 2, // ERC721
           token: contractAddress,
@@ -175,28 +209,25 @@ export class AutoLister {
           startAmount: '1',
           endAmount: '1',
         }],
-        consideration: [{
-          itemType: 0, // NATIVE (ETH)
-          token: '0x0000000000000000000000000000000000000000',
-          identifierOrCriteria: '0',
-          startAmount: priceWei,
-          endAmount: priceWei,
-          recipient: walletInfo.address,
-        }],
-        totalOriginalConsiderationItems: 1,
-        counter: 0,
+        consideration,
+        orderType: 0, // FULL_OPEN
+        startTime: String(startTime),
+        endTime: String(expirationTime),
+        zoneHash: ethers.ZeroHash,
+        salt: BigInt(ethers.hexlify(ethers.randomBytes(32))).toString(),
+        conduitKey: OPENSEA_CONDUIT_KEY,
+        totalOriginalConsiderationItems: consideration.length,
+        counter: counter.toString(),
       };
 
-      // EIP-712 domain for Seaport
-      const seaportAddress = SEAPORT_ADDRESSES[chainId];
       const domain = {
         name: 'Seaport',
         version: '1.6',
-        chainId: chainId,
-        verifyingContract: seaportAddress,
+        chainId,
+        verifyingContract: SEAPORT_1_6,
       };
 
-      // EIP-712 types for OrderComponents
+      // EIP-712 types for Seaport OrderComponents (counter is part of the typehash).
       const types = {
         OrderComponents: [
           { name: 'offerer', type: 'address' },
@@ -209,7 +240,7 @@ export class AutoLister {
           { name: 'zoneHash', type: 'bytes32' },
           { name: 'salt', type: 'uint256' },
           { name: 'conduitKey', type: 'bytes32' },
-          { name: 'totalOriginalConsiderationItems', type: 'uint256' },
+          { name: 'counter', type: 'uint256' },
         ],
         OfferItem: [
           { name: 'itemType', type: 'uint8' },
@@ -228,18 +259,13 @@ export class AutoLister {
         ],
       };
 
-      // Sign the order with EIP-712
-      const signature = await walletInfo.wallet.signTypedData(domain, types, orderParameters);
-
-      // Post the signed order to OpenSea API
-      const payload = {
-        parameters: orderParameters,
-        signature: signature,
-      };
+      // totalOriginalConsiderationItems is sent to the API but is not part of the signed struct.
+      const { totalOriginalConsiderationItems, ...signedComponents } = orderParameters;
+      const signature = await walletInfo.wallet.signTypedData(domain, types, signedComponents);
 
       const response = await axios.post(
-        `https://api.opensea.io/v2/listings/fulfillment`,
-        payload,
+        `https://api.opensea.io/api/v2/orders/${chainName}/seaport/listings`,
+        { parameters: orderParameters, signature, protocol_address: SEAPORT_1_6 },
         {
           headers: {
             'X-API-KEY': this.config.openseaApiKey,
@@ -250,7 +276,7 @@ export class AutoLister {
       );
       return response.status === 200 || response.status === 201;
     } catch (err: any) {
-      console.error(`OpenSea API listing error: ${err.response?.status} ${JSON.stringify(err.response?.data) || err.message}`);
+      console.error(`OpenSea API listing error: ${err.response?.status ?? ''} ${err.response?.data ? JSON.stringify(err.response.data).slice(0, 300) : err.message}`);
       return false;
     }
   }

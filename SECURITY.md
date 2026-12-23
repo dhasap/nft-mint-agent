@@ -29,16 +29,12 @@ You'll get an acknowledgement within 72 hours.
   written to a `0600` file (gitignored). Pass a password (or set `WALLET_ENCRYPT_PASSWORD`) to write an
   **encrypted JSON keystore** instead of plaintext, then delete the file once copied into `.env`.
 
-## Built-in protections (v3.4.0)
+## Built-in protections (v3.5.0)
 
-- **Hardened browser signer** (`src/browser/inject.ts`): the injected `window.ethereum` provider
-  refuses asset-moving calls — `setApprovalForAll`, `approve`, `transfer`, `transferFrom`,
-  `safeTransferFrom`, `increaseAllowance`, `permit` — enforces a per-transaction **value cap**, supports
-  an optional **destination-contract allowlist**, and **disables typed-data (Seaport order / permit)
-  signing by default** (enable explicitly with `allowOrderSigning`). This prevents a malicious or
-  compromised mint page from draining the wallet.
-- **Signing proxy for browser minting** (`docs/SIGNING_PROXY.md`): the embedded-key browser
-  signer is the **legacy** path. The recommended path is `signing:"proxy"` — private keys stay on
+- **No private keys in browser scripts or tool output**: the old "embedded" browser mode
+  (private key inside the injected page script) was removed in v3.5.0. Browser minting always
+  goes through the signing proxy below.
+- **Signing proxy for browser minting** (`docs/SIGNING_PROXY.md`): private keys stay on
   the agent machine; the browser only receives a keyless relay script (wallet address + session
   token + proxy URL). Every signing request is **re-validated on the server** before signing:
   dangerous-selector blocklist (`setApprovalForAll`, `approve`, `transfer`, `transferFrom`,
@@ -49,8 +45,8 @@ You'll get an acknowledgement within 72 hours.
   For Browser Use cloud (remote browser), the relay falls back to a bridge queue
   (`window.__signQ`/`__signR`) processed locally via `bridge-client.mjs`; requests never leave
   the machine except as already-validated signing/read calls.
-- **Pinned dependency + Subresource Integrity**: `ethers` is loaded from a version-pinned CDN with an SRI
-  hash, so a tampered/compromised CDN file is rejected by the browser.
+- **Localhost by default**: the signing proxy binds to 127.0.0.1 and opens a public tunnel only
+  with `publish:true`. The session token is compared in constant time.
 - **Price cap enforced on every mint path**: the agent/MCP tools, `DirectMinter.mint()`, and the
   competitive `fast-mint.mjs` CLI (`--max-price-eth`, re-checked against the freshest on-chain price right
   before broadcast).

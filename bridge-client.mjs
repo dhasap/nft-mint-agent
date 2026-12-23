@@ -15,12 +15,23 @@
  * Output: {"success":true,"result":...} on stdout, or exit 1 with error JSON.
  */
 import { WebSocket } from 'ws';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 
 const args = process.argv.slice(2);
 const get = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
 
 const wsUrl = get('--ws') || process.env.SIGNING_PROXY_WS || 'ws://127.0.0.1:18545';
-const token = get('--token') || process.env.SIGNING_PROXY_TOKEN || '';
+// Token lookup: --token, env, or the running proxy's state file (so the token
+// doesn't have to be typed on the command line / shell history).
+function tokenFromState() {
+  try {
+    const dir = dirname(fileURLToPath(import.meta.url));
+    return JSON.parse(readFileSync(join(dir, 'data', 'signing_proxy.json'), 'utf8')).token || '';
+  } catch { return ''; }
+}
+const token = get('--token') || process.env.SIGNING_PROXY_TOKEN || tokenFromState();
 const reqRaw = get('--req');
 if (!reqRaw) {
   console.error(JSON.stringify({ success: false, error: 'missing --req <json>' }));
@@ -33,7 +44,7 @@ try { req = JSON.parse(reqRaw); } catch (e) {
   process.exit(1);
 }
 
-const ws = new WebSocket(`${wsUrl}?token=${token}`);
+const ws = new WebSocket(`${wsUrl}${wsUrl.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`);
 const timer = setTimeout(() => {
   console.error(JSON.stringify({ success: false, error: 'bridge-client timeout' }));
   try { ws.close(); } catch {}

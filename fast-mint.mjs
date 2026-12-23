@@ -17,7 +17,7 @@
  *
  * Examples:
  *   node fast-mint.mjs --contract 0xNFT --time 2026-06-07T16:00:51Z --qty max --wallets 0,1
- *   node fast-mint.mjs --url https://opensea.io/collection/plop-fun/overview --time auto --qty max --gas-mode aggressive
+ *   node fast-mint.mjs --url https://opensea.io/collection/<slug>/overview --time auto --qty max --gas-mode aggressive
  *   node fast-mint.mjs --contract 0xNFT --status
  *
  * New flags:
@@ -96,11 +96,10 @@ function parseArgs(argv) {
     } else if (!out._) out._ = [a];
     else out._.push(a);
   }
-  // Backward compatibility: node fast-mint.mjs <target_iso> <quantity> [stage]
-  if (out._?.length && !out.time && !out.contract && !out.url) {
-    out.time = out._[0];
-    out.qty = out._[1] || '1';
-    out.stage = out._[2] || 'unknown';
+  // The old positional form (<target_iso> <quantity> [stage]) never set a
+  // contract and always failed; flags are required now.
+  if (out._?.length && !out.contract && !out.url && !out.slug) {
+    throw new Error('Gunakan flag: node fast-mint.mjs --contract 0x... | --url <opensea collection> [--time ISO|auto] [--qty N|max]');
   }
   return out;
 }
@@ -252,9 +251,10 @@ async function prewarmSockets(endpoints) {
 }
 
 // Treats "already known / nonce too low / replacement underpriced" as a soft-success:
-// the tx (or a better one) is already in flight, so we keep the hash we have.
+// an earlier tx for this nonce is already in flight. A plain "transaction
+// underpriced" (below the node's minimum) is a real rejection, not benign.
 function isBenignBroadcastErr(msg) {
-  return /already known|alreadyknown|nonce too low|replacement transaction underpriced|known transaction|transaction underpriced/i.test(msg || '');
+  return /already known|alreadyknown|nonce too low|replacement transaction underpriced|known transaction/i.test(msg || '');
 }
 
 async function broadcastFanout(endpoints, raw, expectedHash, label) {
@@ -263,18 +263,23 @@ async function broadcastFanout(endpoints, raw, expectedHash, label) {
       .then(hash => ({ ok: true, hash: hash || expectedHash, url: ep.url }))
       .catch(e => {
         const msg = decodeErr(e);
-        if (isBenignBroadcastErr(msg)) return { ok: true, hash: expectedHash, url: ep.url, benign: true, msg };
+        // Benign: keep tracking the hashes we already have; this raw tx itself
+        // may NOT be in the mempool (e.g. replacement underpriced).
+        if (isBenignBroadcastErr(msg)) return { ok: true, hash: null, url: ep.url, benign: true, msg };
         return { ok: false, url: ep.url, msg };
       })
   );
-  // Resolve as soon as any RPC accepts it.
+  // Resolve as soon as any RPC really accepts it. A benign answer ("already
+  // known", "replacement underpriced") only wins once every RPC has answered,
+  // so it cannot hide a real acceptance from a faster/slower endpoint.
   return new Promise((resolve) => {
-    let settled = 0; let firstErr = null;
+    let settled = 0; let firstErr = null; let benign = null;
     for (const p of attempts) {
       p.then(r => {
-        if (r.ok) return resolve(r);
-        firstErr = firstErr || r;
-        if (++settled === attempts.length) resolve(firstErr || { ok: false, msg: 'all RPCs failed' });
+        if (r.ok && r.hash) return resolve(r);
+        if (r.ok) benign = benign || r;
+        else firstErr = firstErr || r;
+        if (++settled === attempts.length) resolve(benign || firstErr || { ok: false, msg: 'all RPCs failed' });
       });
     }
   });
@@ -292,7 +297,7 @@ async function resolveContract(input, apiKey) {
   }
 
   const url = `https://api.opensea.io/api/v2/collections/${slug}`;
-  const headers = { 'user-agent': 'Mozilla/5.0' };
+  const headers = { 'user-agent': 'nft-mint-agent/3.5 (+https://github.com/dhasap/nft-mint-agent)' };
   if (apiKey) headers['X-API-KEY'] = apiKey;
   const res = await fetch(url, { headers });
   if (!res.ok) throw new Error(`OpenSea API gagal ${res.status}: ${await res.text()}`);
@@ -467,6 +472,9 @@ async function main() {
   const gas = gasParamsFrom(latestBlock?.baseFeePerGas, latestFeeData, {
     gasMode: args['gas-mode'], maxFeeGwei: args['max-fee-gwei'], priorityGwei: args['priority-gwei'],
   });
+  if (gas.belowBaseFee) {
+    console.warn(`⚠️  MAX fee cap (${gwei(gas.cap)} gwei) is at/below the current base fee — tx cannot be included until the base fee drops. Raise --max-fee-gwei / MAX_GAS_PRICE_GWEI.`);
+  }
 
   console.log('\n' + line());
   console.log(`🚀 FAST AUTO-MINT (v2 low-latency) — ${name} (${symbol})`);
@@ -505,7 +513,9 @@ async function main() {
     const remainingWallet = Math.max(0, maxPerWallet - minted);
     const remainingSupply = maxSupply > 0n ? Number(maxSupply - totalSupply) : Number.MAX_SAFE_INTEGER;
     const requested = qtyArg === 'max' ? remainingWallet : Number(qtyArg);
-    if (!Number.isFinite(requested) || requested < 1) throw new Error(`Quantity tidak valid: ${qtyArg}`);
+    // Only validate an explicit number; with --qty max a wallet that already hit
+    // its per-wallet limit simply gets qty 0 and is skipped (no global abort).
+    if (qtyArg !== 'max' && (!Number.isFinite(requested) || requested < 1)) throw new Error(`Quantity tidak valid: ${qtyArg}`);
     const qty = Math.max(0, Math.min(requested, remainingWallet, remainingSupply));
     const gasLimit = qty > 0 ? defaultGasLimit(qty) : 0n;
     const value = BigInt(drop.mintPrice) * BigInt(qty);
@@ -633,66 +643,76 @@ async function main() {
     let raw = s.raw;
     let expectedHash = s.expectedHash;
     let gasState = s.gasState;
-    let lastHash = null;
+    // Every hash we broadcast for this nonce. Any of them may be the one that
+    // gets mined (an earlier version can win over a later RBF bump).
+    const sentHashes = [];
     const deadline = realNow() + rbfAfterMs * (rbfMax + 1) + 5000;
+
+    const toResult = (receipt, hash, attempts) => {
+      const tokenIds = [];
+      for (const l of (receipt.logs || [])) {
+        if (l.address.toLowerCase() !== nftContract.toLowerCase()) continue;
+        try {
+          const parsed = nftIface.parseLog({ topics: l.topics, data: l.data });
+          if (parsed?.name === 'Transfer') tokenIds.push(parsed.args.tokenId.toString());
+        } catch {}
+      }
+      return { ...s, txHash: hash, success: receipt.status === 1, receipt, tokenIds, attempts,
+        error: receipt.status === 1 ? null : 'transaction reverted' };
+    };
+    const findMined = async () => {
+      for (const h of sentHashes) {
+        try {
+          const r = await provider.getTransactionReceipt(h);
+          if (r) return { receipt: r, hash: h };
+        } catch {}
+      }
+      return null;
+    };
 
     for (let attempt = 0; attempt <= rbfMax; attempt++) {
       // Broadcast (fan-out). First RPC to accept wins.
       const b = await broadcastFanout(bcEndpoints, raw, expectedHash, `w${s.index}`);
+      const tag = attempt === 0 ? 'TX' : `RBF#${attempt}`;
       if (b.ok && b.hash) {
-        lastHash = b.hash;
-        const tag = attempt === 0 ? 'TX' : `RBF#${attempt}`;
-        console.log(`📨 Wallet ${s.index} ${tag}: ${b.hash}${b.benign ? ' (already in flight)' : ''} via ${shortAddr(b.url || '')}`);
+        if (!sentHashes.includes(b.hash)) sentHashes.push(b.hash);
+        console.log(`📨 Wallet ${s.index} ${tag}: ${b.hash} via ${shortAddr(b.url || '')}`);
+      } else if (b.ok && b.benign) {
+        // e.g. "already known" (same tx) or "replacement underpriced" (new tx refused).
+        if (attempt === 0) sentHashes.push(expectedHash);
+        console.log(`ℹ️  Wallet ${s.index} ${tag}: ${b.msg || 'already in flight'} — tetap memantau hash sebelumnya`);
       } else {
         console.log(`❌ Wallet ${s.index}: broadcast gagal — ${b.msg || 'unknown'}`);
-        if (!lastHash) return { ...s, success: false, error: b.msg || 'broadcast failed' };
+        if (!sentHashes.length) return { ...s, success: false, error: b.msg || 'broadcast failed' };
       }
 
-      // Wait for inclusion up to rbfAfterMs; if mined, done.
-      try {
-        const receipt = await provider.waitForTransaction(lastHash, 1, rbfAfterMs);
-        if (receipt) {
-          const tokenIds = [];
-          for (const l of (receipt.logs || [])) {
-            if (l.address.toLowerCase() !== nftContract.toLowerCase()) continue;
-            try {
-              const parsed = nftIface.parseLog({ topics: l.topics, data: l.data });
-              if (parsed?.name === 'Transfer') tokenIds.push(parsed.args.tokenId.toString());
-            } catch {}
-          }
-          return { ...s, txHash: lastHash, success: receipt.status === 1, receipt, tokenIds, attempts: attempt + 1,
-            error: receipt.status === 1 ? null : 'transaction reverted' };
-        }
-      } catch { /* timeout → fall through to RBF */ }
+      // Wait for inclusion up to rbfAfterMs; check every hash for this nonce.
+      const waitUntil = realNow() + rbfAfterMs;
+      while (realNow() < waitUntil) {
+        const mined = await findMined();
+        if (mined) return toResult(mined.receipt, mined.hash, attempt + 1);
+        await sleep(Math.min(1500, Math.max(250, waitUntil - realNow())));
+      }
 
       if (attempt >= rbfMax || realNow() > deadline) break;
 
       // RBF: bump gas on the SAME nonce and re-sign for the next attempt.
-      gasState = bumpGas(gasState, rbfBump, liveGas.cap);
+      const bumped = bumpGas(gasState, rbfBump, liveGas.cap);
+      if (!bumped) {
+        console.log(`⛔ Wallet ${s.index}: RBF berhenti — cap gas tidak cukup untuk kenaikan >=10%`);
+        break;
+      }
+      gasState = bumped;
       const rbfReq = { ...s.rawTxReq, maxFeePerGas: gasState.maxFeePerGas, maxPriorityFeePerGas: gasState.maxPriorityFeePerGas };
       raw = await s.wallet.signTransaction(rbfReq);
       expectedHash = ethers.keccak256(raw);
       console.log(`🔁 Wallet ${s.index} RBF bump → maxFee ${gwei(gasState.maxFeePerGas)} gwei | prio ${gwei(gasState.maxPriorityFeePerGas)} gwei`);
     }
 
-    // Final check: maybe it mined right at the edge.
-    if (lastHash) {
-      try {
-        const receipt = await provider.getTransactionReceipt(lastHash);
-        if (receipt) {
-          const tokenIds = [];
-          for (const l of (receipt.logs || [])) {
-            if (l.address.toLowerCase() !== nftContract.toLowerCase()) continue;
-            try {
-              const parsed = nftIface.parseLog({ topics: l.topics, data: l.data });
-              if (parsed?.name === 'Transfer') tokenIds.push(parsed.args.tokenId.toString());
-            } catch {}
-          }
-          return { ...s, txHash: lastHash, success: receipt.status === 1, receipt, tokenIds, error: receipt.status === 1 ? null : 'transaction reverted' };
-        }
-      } catch {}
-    }
-    return { ...s, txHash: lastHash, success: false, error: 'tidak ter-mine setelah RBF (mungkat sold out / nonce dipakai tx lain)' };
+    // Final check: maybe one of the versions mined right at the edge.
+    const mined = await findMined();
+    if (mined) return toResult(mined.receipt, mined.hash, sentHashes.length);
+    return { ...s, txHash: sentHashes[sentHashes.length - 1] || null, success: false, error: 'tidak ter-mine setelah RBF (mungkin sold out / nonce dipakai tx lain)' };
   };
 
   const skippedSigned = signed.filter(s => !s.raw);

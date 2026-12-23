@@ -4,7 +4,7 @@
  * Private keys stay HERE (on the agent machine). The injected browser provider
  * (see generateProxyRelayScript in inject.ts) relays signing requests over
  * WebSocket; this server validates every request against the same safety
- * guard as the embedded provider, signs locally, and broadcasts.
+ * safety guard (selectors, value cap, allowlist, chainId), signs locally, and broadcasts.
  *
  * Protocol: JSON messages, { id, method, params, __addr } (__addr = target
  * wallet address embedded in the relay script). Responses: { id, result }
@@ -29,7 +29,7 @@
  */
 import { WebSocketServer } from 'ws';
 import { ethers } from 'ethers';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import * as http from 'node:http';
 import { DANGEROUS_SELECTORS } from './inject';
 
@@ -199,6 +199,14 @@ async function handleRequest(method: string, params: any[], addr: string, id: nu
 let isMain = false;
 try { isMain = typeof require !== 'undefined' && require.main === module; } catch { /* ESM env */ }
 
+/** Constant-time token comparison (avoids leaking the token via timing). */
+function tokenMatches(given: string | null): boolean {
+  if (!given || !TOKEN) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(TOKEN);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 if (isMain) {
   if (!TOKEN) {
     console.error('Signing proxy: TOKEN env required. Refusing to start without auth token.');
@@ -219,7 +227,7 @@ if (isMain) {
 
   wss.on('connection', (ws, req) => {
     const url = new URL(req.url || '/', 'http://localhost');
-    if (url.searchParams.get('token') !== TOKEN) {
+    if (!tokenMatches(url.searchParams.get('token'))) {
       console.error('[SigningProxy] rejected connection: bad token');
       ws.close(4001, 'bad token');
       return;

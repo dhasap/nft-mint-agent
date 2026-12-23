@@ -96,7 +96,7 @@ Therefore fast-mint scripts must re-read and use live SeaDrop price/max immediat
 For hot mints / FCFS / max mint / supply likely to sell out in seconds:
 
 1. Do not use `schedule_mint`, browser click automation, or agent cron as the critical path.
-2. Use `/root/nft-minting-skill/fast-mint.mjs` with raw pre-signed EIP-1559 tx broadcast.
+2. Use `fast-mint.mjs` with raw pre-signed EIP-1559 tx broadcast.
 3. Preflight first:
    ```bash
    node fast-mint.mjs --url "https://opensea.io/collection/<slug>/overview" --time auto --qty max --wallets 0,1 --status

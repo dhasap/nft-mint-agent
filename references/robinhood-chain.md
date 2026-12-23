@@ -67,5 +67,5 @@ Tips:
 
 ## Referensi luar
 
-- Repo `morsyxbt/nft-public-mint` (ter-clone di `/root/nft-public-mint`) —
+- Repo `morsyxbt/nft-public-mint` —
   `src/chains.ts` berisi profil robinhood (RPC publik + explorer).

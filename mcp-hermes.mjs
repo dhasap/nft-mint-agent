@@ -6,10 +6,10 @@
  * real MCP server (mcp-server.mjs). This keeps all secrets (RPC keys, wallet
  * private keys) OUT of Hermes config.yaml — they stay in the repo's .env file.
  *
- * Hermes config:  hermes mcp add nft_mint --command node --args /root/nft-mint-agent/mcp-hermes.mjs
+ * Hermes config:  hermes mcp add nft_mint --command node --args /ABSOLUTE/PATH/TO/nft-mint-agent/mcp-hermes.mjs
  */
 import { readFileSync, existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -31,4 +31,5 @@ if (existsSync(envFile)) {
   }
 }
 
-await import(join(__dirname, 'mcp-server.mjs'));
+// pathToFileURL: a bare absolute path is not a valid ESM specifier on Windows.
+await import(pathToFileURL(join(__dirname, 'mcp-server.mjs')).href);

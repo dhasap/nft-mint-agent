@@ -1,32 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import { ethers } from 'ethers';
-import {
-  buildTxGuardJs,
-  DANGEROUS_SELECTORS,
-  ETHERS_CDN_URL,
-  ETHERS_SRI,
-  generateBrowserMintScripts,
-} from '../src/browser/inject';
+import { generateBrowserMintScripts } from '../src/browser/inject';
 import { WalletManager } from '../src/wallet';
 import { DirectMinter } from '../src/mint/direct';
 import type { Config } from '../src/config';
 
-// Compile the in-page guard snippet into callable functions so we test the
-// EXACT logic that gets injected into the browser, not a re-implementation.
-function loadGuard(maxEth: string, allowedTo: string[], allowTyped: boolean) {
-  const snippet = buildTxGuardJs(ethers.parseEther(maxEth), allowedTo, allowTyped);
-  // eslint-disable-next-line no-new-func
-  const factory = new Function(`${snippet}\nreturn { __assertSafeTx, __assertTypedDataAllowed };`);
-  return factory() as {
-    __assertSafeTx: (tx: any) => any;
-    __assertTypedDataAllowed: () => void;
-  };
-}
-
 const MINT_CONTRACT = '0x1111111111111111111111111111111111111111';
-const EVIL_CONTRACT = '0x2222222222222222222222222222222222222222';
-// mint(uint256) selector — a benign mint call.
-const MINT_SELECTOR = '0xa0712d68';
 
 function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
@@ -47,88 +26,13 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
   };
 }
 
-describe('injected provider — transaction guard', () => {
-  it('allows a normal mint to an allowed contract within the value cap', () => {
-    const g = loadGuard('0.5', [MINT_CONTRACT], false);
+describe('browser minting — no embedded private keys', () => {
+  it('refuses to generate scripts without a signing proxy (embedded mode was removed)', () => {
+    const config = makeConfig();
+    const wm = new WalletManager(config);
     expect(() =>
-      g.__assertSafeTx({ to: MINT_CONTRACT, data: MINT_SELECTOR + '01', value: ethers.parseEther('0.1') }),
-    ).not.toThrow();
-  });
-
-  it('blocks setApprovalForAll (wallet-drain vector)', () => {
-    const g = loadGuard('0.5', [], false);
-    expect(() => g.__assertSafeTx({ to: MINT_CONTRACT, data: '0xa22cb465deadbeef' })).toThrow(/BLOCKED/);
-  });
-
-  it('blocks ERC20/ERC721 approve', () => {
-    const g = loadGuard('0.5', [], false);
-    expect(() => g.__assertSafeTx({ to: MINT_CONTRACT, data: '0x095ea7b3deadbeef' })).toThrow(/BLOCKED/);
-  });
-
-  it('blocks transferFrom / safeTransferFrom', () => {
-    const g = loadGuard('0.5', [], false);
-    expect(() => g.__assertSafeTx({ to: MINT_CONTRACT, data: '0x23b872dd' })).toThrow(/BLOCKED/);
-    expect(() => g.__assertSafeTx({ to: MINT_CONTRACT, data: '0x42842e0e' })).toThrow(/BLOCKED/);
-  });
-
-  it('blocks transactions whose value exceeds the cap', () => {
-    const g = loadGuard('0.5', [], false);
-    expect(() =>
-      g.__assertSafeTx({ to: MINT_CONTRACT, data: MINT_SELECTOR, value: ethers.parseEther('0.6') }),
-    ).toThrow(/exceeds the configured cap/);
-  });
-
-  it('accepts value as a 0x hex string and still enforces the cap', () => {
-    const g = loadGuard('0.5', [], false);
-    const overCap = '0x' + ethers.parseEther('1').toString(16);
-    expect(() => g.__assertSafeTx({ to: MINT_CONTRACT, data: MINT_SELECTOR, value: overCap })).toThrow(/exceeds/);
-  });
-
-  it('blocks destinations outside the allowlist when one is set', () => {
-    const g = loadGuard('0.5', [MINT_CONTRACT], false);
-    expect(() => g.__assertSafeTx({ to: EVIL_CONTRACT, data: MINT_SELECTOR })).toThrow(/not in the allowed/);
-  });
-
-  it('allows any destination when no allowlist is set (selector blocklist still applies)', () => {
-    const g = loadGuard('0.5', [], false);
-    expect(() => g.__assertSafeTx({ to: EVIL_CONTRACT, data: MINT_SELECTOR })).not.toThrow();
-    expect(() => g.__assertSafeTx({ to: EVIL_CONTRACT, data: '0xa22cb465' })).toThrow(/BLOCKED/);
-  });
-
-  it('disables typed-data signing by default and allows it only when opted in', () => {
-    expect(() => loadGuard('0.5', [], false).__assertTypedDataAllowed()).toThrow(/disabled/);
-    expect(() => loadGuard('0.5', [], true).__assertTypedDataAllowed()).not.toThrow();
-  });
-
-  it('covers every documented dangerous selector', () => {
-    const g = loadGuard('0.5', [], false);
-    for (const selector of Object.keys(DANGEROUS_SELECTORS)) {
-      expect(() => g.__assertSafeTx({ to: MINT_CONTRACT, data: selector })).toThrow(/BLOCKED/);
-    }
-  });
-});
-
-describe('injected provider — script generation', () => {
-  const config = makeConfig();
-  const wm = new WalletManager(config);
-  const scripts = generateBrowserMintScripts(config, wm, { url: 'https://example.com/mint' });
-  const single = scripts.walletScripts[0].injectScript;
-
-  it('loads ethers from a pinned CDN with Subresource Integrity, not the old unpinned CDN', () => {
-    expect(single).toContain(ETHERS_CDN_URL);
-    expect(single).toContain(ETHERS_SRI);
-    expect(single).not.toContain('cdn.ethers.io');
-    expect(scripts.multiWalletScript).toContain(ETHERS_SRI);
-  });
-
-  it('embeds the safety guard and calls it before sending transactions', () => {
-    expect(single).toContain('__assertSafeTx');
-    expect(scripts.multiWalletScript).toContain('__assertSafeTx');
-    expect(single).toContain('__assertTypedDataAllowed');
-  });
-
-  it('keeps typed-data signing disabled by default in generated scripts', () => {
-    expect(single).toContain('__ALLOW_TYPED_DATA = false');
+      generateBrowserMintScripts(config, wm, { url: 'https://example.com/mint' } as any),
+    ).toThrow(/signing proxy/);
   });
 });
 

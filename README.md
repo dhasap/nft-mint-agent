@@ -2,14 +2,14 @@
 
 # 🤖 nft-mint-agent
 
-**Competitive multi-wallet NFT auto-minting agent** for OpenSea/SeaDrop & direct contracts.
+**Multi-wallet NFT minting agent** for OpenSea/SeaDrop & direct contracts.
 Low-latency fast-mint, scheduled drops, browser fallback, and listing — usable as an
 **MCP server**, an **AI-agent skill** (Hermes / Claude), or a **standalone CLI**.
 
-[![Version](https://img.shields.io/badge/version-3.4.0-blue.svg)](https://github.com/dhasap/nft-mint-agent/releases)
+[![Version](https://img.shields.io/badge/version-3.5.0-blue.svg)](https://github.com/dhasap/nft-mint-agent/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![CI](https://github.com/dhasap/nft-mint-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/dhasap/nft-mint-agent/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/tests-43%20passing-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-vitest-brightgreen.svg)](tests)
 [![Vulnerabilities](https://img.shields.io/badge/vulnerabilities-0-brightgreen.svg)](SECURITY.md)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.5-blue.svg)](https://www.typescriptlang.org/)
 [![Ethers](https://img.shields.io/badge/ethers.js-v6-purple.svg)](https://docs.ethers.org/v6/)
@@ -25,8 +25,9 @@ Low-latency fast-mint, scheduled drops, browser fallback, and listing — usable
 - [Features](#features)
 - [Quick start](#quick-start)
 - [Three ways to run it](#three-ways-to-run-it)
-- [Competitive fast-mint](#competitive-fast-mint)
-- [Tools (16)](#tools-16)
+- [Fast-mint](#fast-mint)
+- [Fair use](#fair-use)
+- [Tools (19)](#tools-19)
 - [Configuration](#configuration)
 - [Supported chains](#supported-chains)
 - [Architecture](#architecture)
@@ -39,14 +40,14 @@ multiple RPCs, with automatic replace-by-fee if a transaction misses its block �
 
 ## Features
 - ⚡ **Low-latency fast-mint** — parallel pre-signing, keep-alive socket pre-warm, **multi-RPC fan-out** raw broadcast, **RBF auto re-broadcast**, RPC clock calibration, mode-scaled priority fee
-- 👛 **Multi-wallet parallel minting** — mint from many wallets at once
+- 👛 **Multi-wallet management** — run mints from several of your own wallets (within each drop's rules, see [Fair use](#fair-use))
 - 📅 **Scheduled drops** — persistent jobs that survive restarts
 - 🌊 **OpenSea/SeaDrop** public minting + read-only discovery
-- 🏷️ **Listing** — EIP-712 signed Seaport orders (after explicit confirmation)
-- 🖥️ **Browser minting** — keyless signing proxy (keys never leave the agent), WebSocket for local browsers + bridge fallback for Browser Use cloud, wallet injection for Connect-Wallet sites
+- 🏷️ **Listing** — EIP-712 signed Seaport 1.6 orders incl. required collection fees (after explicit confirmation)
+- 🖥️ **Browser minting** — keyless signing proxy (keys never leave the agent and never appear in tool output), WebSocket for local browsers + bridge fallback for Browser Use cloud
 - 🔌 **MCP server** — typed tools for any MCP host (Claude Desktop/Code, Cursor, custom agents)
 - 🔗 **Multi-chain** — Ethereum, Polygon, Arbitrum, Optimism, Base, Zora, Blast, Robinhood Chain
-- 🛡️ **Safety-first** — hardened browser signer (blocks `approval`/`transfer` calls, per-tx value cap, contract allowlist, pinned `ethers` + Subresource Integrity), `MAX_MINT_PRICE_ETH` enforced on **every** mint path, explicit confirmation before signing/broadcasting, untrusted metadata, and **0 known dependency vulnerabilities**
+- 🛡️ **Safety-first** — signing proxy guard (blocks `approval`/`transfer` calls, per-tx value cap, contract allowlist, localhost-only by default), `MAX_MINT_PRICE_ETH` enforced on **every** mint path, explicit confirmation before signing/broadcasting, untrusted metadata, and **0 known dependency vulnerabilities**
 
 ## Quick start
 ```bash
@@ -71,19 +72,19 @@ node runner.mjs get_skill_health '{}'
 |---|---|---|
 | **MCP server** | `npm run mcp` | Reliable, typed tool calls from an MCP host. See [`docs/MCP.md`](docs/MCP.md) |
 | **CLI runner** | `node runner.mjs <tool> '<json>'` | Scripting & manual use; validates your args |
-| **fast-mint CLI** | `node fast-mint.mjs ...` | Competitive / hot / FCFS drops (lowest latency) |
+| **fast-mint CLI** | `node fast-mint.mjs ...` | Time-critical public drops (lowest latency) |
 
 > The CLI runner validates required params and types, returning a structured error you can correct — no more silent failures from a wrong argument name.
 
-## Competitive fast-mint
-For hot, FCFS, max-mint, or OpenSea drops that sell out in seconds, **do not** browser-click or
+## Fast-mint
+For time-critical public OpenSea/SeaDrop drops, **do not** browser-click or
 `schedule_mint`. Preflight read-only, then broadcast with the raw-TX path:
 
 ```bash
 # Read-only preflight
 node fast-mint.mjs --url "https://opensea.io/collection/<slug>/overview" --time auto --qty max --wallets 0,1 --status
 
-# Competitive broadcast
+# Broadcast
 node fast-mint.mjs --url "https://opensea.io/collection/<slug>/overview" \
   --time auto --qty max --wallets 0,1 \
   --gas-mode aggressive --priority-gwei 8 --max-fee-gwei 150 --early-ms 750 \
@@ -104,6 +105,16 @@ node fast-mint.mjs --url "https://opensea.io/collection/<slug>/overview" \
 **Rules:** live `getPublicDrop()` wins over OpenSea UI/API; recompute `value = mintPrice * qty` at
 broadcast; wallets must afford `mintPrice*qty + gasLimit*maxFeePerGas` upfront; signing/broadcasting/
 listing require explicit user confirmation.
+
+## Fair use
+This is a tool for minting with **your own** wallets. You are responsible for following each
+drop's rules and the terms of the marketplaces you use:
+- `--qty max` and multi-wallet runs respect the on-chain per-wallet limit of **each** wallet. Creators
+  set per-wallet limits so a drop is shared fairly — don't use several wallets to get around a
+  project's limit, allowlist, or one-per-person rule.
+- Don't use it to get around a site's bot checks, rate limits, or access controls. Allowlist and
+  signed mints need a real proof/signature and cannot be faked.
+- Use burner wallets that hold only what you plan to spend.
 
 ## Tools (19)
 **Information & detection:** `parse_mint_link` · `detect_contract` · `check_wallets` · `get_mint_schedule` · `get_mint_status` · `scrape_contract_from_website` · `get_skill_health`
@@ -155,7 +166,7 @@ User link
 ├──────────────────────────────────────────────┤
 │ Connect Wallet / server sig → browser_mint     │
 ├──────────────────────────────────────────────┤
-│ Non-competitive future drop → schedule_mint    │
+│ Future public drop → schedule_mint             │
 └──────────────────────────────────────────────┘
    ▼
 approve_seaport → list_nft   (after price confirmation)
@@ -165,8 +176,8 @@ nft-mint-agent/
 ├── src/             # TypeScript tools, mint logic, scheduler, gas oracle, wallet, listing
 ├── runner.mjs       # validated CLI runner
 ├── mcp-server.mjs   # MCP (Model Context Protocol) server
-├── fast-mint.mjs    # competitive raw-TX path
-├── docs/            # QUICKSTART.md, MCP.md
+├── fast-mint.mjs    # low-latency raw-TX path
+├── docs/            # QUICKSTART.md, MCP.md, SIGNING_PROXY.md
 ├── references/      # operational references & safety checklists
 └── SKILL.md         # the agent "brain" (decision tree + rules)
 ```
@@ -194,13 +205,13 @@ A small, non-redundant set — each file has one job:
 This software handles **private keys** and broadcasts **real transactions**. Use burner wallets,
 never commit `.env`, and read [`SECURITY.md`](SECURITY.md). Report vulnerabilities privately.
 
-**Hardening built in (v3.4.0):**
-- **Hardened browser signer** — the injected `window.ethereum` refuses asset-moving calls
-  (`setApprovalForAll`, `approve`, `transfer`, `transferFrom`, `safeTransferFrom`, `increaseAllowance`,
-  `permit`), enforces a per-tx **value cap**, supports a **contract allowlist**, and **disables
-  typed-data (order) signing by default**. A malicious or compromised mint page can't drain the wallet.
-- **Pinned dependency + SRI** — `ethers` loads from a version-pinned CDN with a Subresource Integrity
-  hash, so a tampered CDN file is rejected.
+**Hardening built in (v3.5.0):**
+- **No private keys in the browser or tool output** — the old "embedded" browser mode was removed (v3.5.0).
+  The signing proxy refuses asset-moving calls (`setApprovalForAll`, `approve`, `transfer`,
+  `transferFrom`, `safeTransferFrom`, `increaseAllowance`, `permit`), enforces a per-tx **value cap**,
+  supports a **contract allowlist**, and **disables typed-data (order) signing by default**.
+- **Signing proxy is localhost-only by default** — a public tunnel is opt-in (`publish:true`); cloud
+  browsers use the bridge flow instead.
 - **Signing proxy for browser minting** — private keys stay on the agent; the browser only
   holds a session token + wallet address. Every signing request is re-validated server-side
   (dangerous-selector blocklist, value cap, contract allowlist, chainId, from-mismatch) before
@@ -209,7 +220,7 @@ never commit `.env`, and read [`SECURITY.md`](SECURITY.md). Report vulnerabiliti
   `fast-mint.mjs` (re-checked against the freshest on-chain price right before broadcast).
 - **Safer key generation** — `generate-wallets` never prints keys to stdout, writes `0600` files, and can
   emit an **encrypted JSON keystore** (password via arg or `WALLET_ENCRYPT_PASSWORD`).
-- **0 dependency vulnerabilities** (`npm audit`) and **43 passing tests** (incl. a dedicated security suite).
+- Unit tests incl. a dedicated security suite (`npm test`), run in CI on Node 20 and 22.
 
 ## Contributing
 PRs welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
@@ -222,6 +233,6 @@ Changes are tracked in [`CHANGELOG.md`](CHANGELOG.md).
 
 <div align="center">
 
-`nft` · `minting` · `nft-bot` · `mint-bot` · `opensea` · `seadrop` · `seaport` · `multi-wallet` · `fast-mint` · `erc721` · `erc1155` · `evm` · `ethers` · `mcp` · `model-context-protocol` · `ai-agent` · `hermes-agent` · `claude` · `multi-chain` · `web3`
+`nft` · `minting` · `opensea` · `seadrop` · `seaport` · `multi-wallet` · `fast-mint` · `erc721` · `erc1155` · `evm` · `ethers` · `mcp` · `model-context-protocol` · `ai-agent` · `hermes-agent` · `claude` · `multi-chain` · `web3`
 
 </div>

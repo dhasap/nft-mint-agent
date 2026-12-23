@@ -59,13 +59,8 @@ const RETRYABLE_PATTERNS = [
   'timeout',
   'timed out',
   'rate limit',
-  '429',
   'too many requests',
   'server error',
-  '500',
-  '502',
-  '503',
-  '504',
   'network error',
   'econnrefused',
   'econnreset',
@@ -89,8 +84,9 @@ const NON_RETRYABLE_PATTERNS = [
 ];
 
 function isRetryableError(err: any): boolean {
-  const msg = (err.message || err.reason || '').toLowerCase();
-  const code = (err.code || '').toLowerCase();
+  const msg = String(err?.message || err?.reason || '').toLowerCase();
+  // err.code can be a number (e.g. JSON-RPC -32000); never call string methods on it directly.
+  const code = String(err?.code ?? '').toLowerCase();
 
   // Check non-retryable first (more specific)
   for (const pattern of NON_RETRYABLE_PATTERNS) {
@@ -101,6 +97,11 @@ function isRetryableError(err: any): boolean {
   for (const pattern of RETRYABLE_PATTERNS) {
     if (msg.includes(pattern)) return true;
   }
+
+  // HTTP status codes as whole numbers only (so "5000 gwei" doesn't match "500").
+  if (/\b(429|500|502|503|504)\b/.test(msg)) return true;
+  const status = Number(err?.status ?? err?.response?.status);
+  if ([429, 500, 502, 503, 504].includes(status)) return true;
 
   // Also check error code
   if (code === 'timeout' || code === 'network_error' || code === 'server_error') return true;

@@ -55,16 +55,16 @@ node runner.mjs list_scheduled_mints '{}'
 Private key TIDAK pernah masuk browser. Flow lengkap: [`docs/SIGNING_PROXY.md`](../docs/SIGNING_PROXY.md).
 
 ```bash
-# 1. Start proxy (tunnel untuk browser cloud; localhost cukup untuk browser lokal)
-node runner.mjs start_signing_proxy '{"publish":true}'
+# 1. Start proxy (localhost saja; browser cloud memakai bridge, tanpa tunnel publik)
+node runner.mjs start_signing_proxy '{}'
 
 # 2. Generate relay script (keyless!)
-node runner.mjs browser_mint '{"url":"https://example-mint-site.fun","signing":"proxy","wallet_indices":[0,1]}'
+node runner.mjs browser_mint '{"url":"https://example-mint-site.fun","wallet_indices":[0,1]}'
 
 # 3a. Browser LOKAL: buka situs → F12 Console → paste walletScripts[i].injectScript
 # 3b. Browser Use CLOUD: js(script). Kalau WS lokal tidak reachable, relay otomatis
 #     fallback ke bridge — untuk tiap request di window.__signQ:
-#       node bridge-client.mjs --req '<json>' --token <TOKEN>   (token: data/signing_proxy.json)
+#       node bridge-client.mjs --req '<json>'   (token dibaca otomatis dari data/signing_proxy.json)
 #       lalu js('window.__signR[<id>] = {"result": ...}')
 
 # 4. Selesai — WAJIB:

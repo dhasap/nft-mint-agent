@@ -29,7 +29,6 @@ jobs:
           node --check runner.mjs
           node --check fast-mint.mjs
           node --check mcp-server.mjs
-          node --check plop-auto-mint.mjs
       - name: Dependency audit (high+; non-blocking)
         run: npm audit --omit=dev --audit-level=high || true
 

@@ -117,7 +117,6 @@ async function testRunConcurrent() {
   test('runConcurrent results are correct', results.every((r, i) => r === (i + 1) * 2));
 }
 
-testRuncurrent:
 testRunConcurrent().then(() => {
   // =============================================
   // Parser tests
@@ -154,5 +153,6 @@ testRunConcurrent().then(() => {
   console.log(`  ✅ Passed: ${passed}`);
   console.log(`  ❌ Failed: ${failed}`);
   console.log(`  Result: ${failed === 0 ? '🎉 ALL TESTS PASSED!' : '⚠️ Some issues remain'}`);
+  if (failed > 0) process.exitCode = 1;
 });
 

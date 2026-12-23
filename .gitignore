@@ -27,7 +27,5 @@ data/*
 
 # Logs & OS
 *.log
+logs/
 .DS_Store
-
-# Alchemy signup password (local only)
-.alchemy-account.txt

@@ -1,9 +1,9 @@
 # Signing Proxy — browser minting tanpa private key di browser
 
-Browser minting (situs yang WAJIB Connect Wallet / server-signature) dulunya
-memakai **embedded mode**: script injeksi membawa private key ke dalam memori
-browser. Berbahaya — halaman jahat / XSS / penyedia browser cloud bisa
-mengaksesnya.
+Browser minting (situs yang WAJIB Connect Wallet / server-signature) dulu
+punya **embedded mode**: script injeksi membawa private key ke dalam memori
+browser dan ke output tool. Mode itu **dihapus di v3.5.0** — sekarang
+`browser_mint` selalu memakai signing proxy.
 
 **Signing proxy** menghilangkan risiko itu: **private key TIDAK PERNAH
 meninggalkan mesin agent.** Browser hanya mendapat *relay script* berisi
@@ -34,18 +34,17 @@ ditandatangani dan di-broadcast.
 
 - Situs mint butuh **Connect Wallet** / **server signature** (WL/signed mint).
 - Drop **bukan** hot/FCFS — untuk drop panas tetap `fast-mint.mjs`.
-- Lebih aman daripada `signing:"embedded"` (legacy).
 
 ## Quick start — browser lokal (ws://127.0.0.1)
 
 ```bash
-cd /root/nft-mint-agent
+cd nft-mint-agent   # folder clone kamu
 
 # 1. Start proxy (tanpa tunnel — browser lokal cukup)
 node runner.mjs start_signing_proxy '{"publish":false}'
 
 # 2. Generate relay script (mode proxy)
-node runner.mjs browser_mint '{"url":"https://situs-mint.example","signing":"proxy"}'
+node runner.mjs browser_mint '{"url":"https://situs-mint.example"}'
 #   → walletScripts[0].injectScript = relay (TANPA key)
 
 # 3. Di browser: buka situs, F12 → Console, paste relay script, Enter.
@@ -63,9 +62,9 @@ request ditumpuk di `window.__signQ`, agent menariknya, memproses lewat proxy
 lokal, dan menulis hasil ke `window.__signR`.
 
 ```bash
-node runner.mjs start_signing_proxy '{"publish":true}'   # tunnel dicoba; kalau gagal → localhost (tetap jalan via bridge)
-node runner.mjs browser_mint '{"url":"<situs>","signing":"proxy"}'
-# catat token: ada di data/signing_proxy.json
+node runner.mjs start_signing_proxy '{}'   # default localhost saja; bridge tidak butuh tunnel
+node runner.mjs browser_mint '{"url":"<situs>"}'
+# bridge-client.mjs membaca token otomatis dari data/signing_proxy.json
 ```
 
 Di sesi browser (Hermes browser_exec):
@@ -96,10 +95,10 @@ Promise yang di-await harness (`void (...)` pola) — lihat Troubleshooting.
 
 | Tool | Fungsi |
 |---|---|
-| `start_signing_proxy` | Start server + (opsional) tunnel. Param: `publish` (default true), `port` (18545), `allowed_contracts`, `max_tx_value_eth`, `allow_order_signing`. |
+| `start_signing_proxy` | Start server + (opsional) tunnel. Param: `publish` (default **false**; tunnel publik hanya bila perlu), `port` (18545), `allowed_contracts`, `max_tx_value_eth`, `allow_order_signing`. |
 | `stop_signing_proxy` | Stop server (+tunnel) dan revoke token. WAJIB setelah selesai. |
 | `get_signing_proxy_status` | Status: running?, wsUrl, publicUrl, chain, pid. |
-| `browser_mint` | Param baru: `signing:"proxy"|"embedded"`, `publish`, `allowed_contracts`, `max_tx_value_eth`, `allow_order_signing`. |
+| `browser_mint` | Selalu mode proxy. Param: `wallet_indices`, `publish` (default false), `allowed_contracts`, `max_tx_value_eth`, `allow_order_signing`. (`signing` lama masih diterima, hanya `"proxy"`.) |
 
 State tersimpan di `data/signing_proxy.json` (gitignored, mode 0600), log di
 `data/signing_proxy.log` & `data/signing_proxy_tunnel.log`.
@@ -119,8 +118,10 @@ State tersimpan di `data/signing_proxy.json` (gitignored, mode 0600), log di
   - chainId harus cocok dengan CHAIN terkonfigurasi
 - **Typed-data / personal_sign mati default** (`allow_order_signing:true` untuk
   menyalakan; hati-hati — bisa otorisasi transfer).
-- **Batasi exposure**: kalau tunnel publik dipakai, token + guard membatasi,
-  tapi stop proxy segera setelah mint. `bridge-client.mjs` hanya bisa dipakai
+- **Localhost default**: tunnel publik hanya dibuat kalau `publish:true`.
+  Siapa pun yang punya URL + token bisa meminta tanda tangan (dalam batas
+  guard), jadi pakai bridge bila bisa dan stop proxy segera setelah mint.
+  Token dibandingkan secara constant-time. `bridge-client.mjs` hanya bisa dipakai
   dari mesin lokal (127.0.0.1).
 - Semua tool tetap mengikuti aturan besar: konfirmasi harga/total sebelum TX
   paid, `MAX_MINT_PRICE_ETH`, `DRY_RUN`.
@@ -130,18 +131,17 @@ State tersimpan di `data/signing_proxy.json` (gitignored, mode 0600), log di
 | Gejala | Penyebab / solusi |
 |---|---|
 | `cloudflared` tidak menghasilkan URL / tunnel 404 | Quick tunnel Cloudflare sering diblokir dari IP datacenter. Tidak masalah — bridge tetap jalan tanpa tunnel. Pakai `publish:false` + bridge. |
-| `bridge-client timeout` | Token tidak dikirim (`--token`) atau proxy tidak berjalan. Cek `get_signing_proxy_status`; token di `data/signing_proxy.json`. |
+| `bridge-client timeout` | Proxy tidak berjalan atau token salah (bridge-client membaca token dari `data/signing_proxy.json`, atau `--token`). Cek `get_signing_proxy_status`; token di `data/signing_proxy.json`. |
 | `proxy connection closed (4001 …)` | Token salah / sesi sudah di-stop. Start ulang. |
 | Halaman promise menggantung (PENDING) | Pastikan hasil ditulis ke `window.__signR[<id>]` dengan id yang SAMA dari antrian, dan id bukan duplikat. |
 | `js()` harness timeout | Jangan kembalikan Promise ke `js()` (harness meng-await). Pakai pola `void (window.xxx = window.ethereum.request(...).then(...))` lalu baca `window.xxx`. |
 | WS mixed content (https → ws://) | Browser lokal: `ws://127.0.0.1` dikecualikan dari aturan mixed-content (loopback aman). Kalau masih diblokir, pakai tunnel (`publish:true`). |
 | Port 18545 sibuk | `start_signing_proxy '{"port":18546,...}'` atau stop instance lama. |
 
-## Embedded mode (legacy)
+## Embedded mode (dihapus)
 
-`signing:"embedded"` tetap tersedia (perilaku lama: key di browser). Hanya
-untuk kompatibilitas; dokumen & tool menampilkan peringatan besar. Gunakan
-proxy kecuali ada alasan kuat.
+`signing:"embedded"` (key di browser) dihapus di v3.5.0 karena private key
+ikut masuk ke output tool, transkrip agent dan memori browser.
 
 ## Referensi terkait
 

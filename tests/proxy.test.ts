@@ -38,7 +38,6 @@ describe('proxy relay script — no private key in the browser', () => {
   it('proxy-mode browser_mint scripts contain NO private key', () => {
     const scripts = generateBrowserMintScripts(config, wm, {
       url: 'https://example.com/mint',
-      signing: 'proxy',
       proxy,
     });
     const single = scripts.walletScripts[0].injectScript;
@@ -50,10 +49,19 @@ describe('proxy relay script — no private key in the browser', () => {
     expect(scripts.warnings.join(' ')).toMatch(/NEVER ENTER THE BROWSER/i);
   });
 
-  it('embedded mode still embeds the key (legacy fallback unchanged)', () => {
-    const scripts = generateBrowserMintScripts(config, wm, { url: 'https://example.com/mint' });
+  it('no generated script or warning contains a private key (multi-wallet included)', () => {
+    const scripts = generateBrowserMintScripts(config, wm, { url: 'https://example.com/mint', proxy });
     const wmKey = wm.getAllWallets()[0].wallet.privateKey;
-    expect(scripts.walletScripts[0].injectScript).toContain(wmKey);
+    expect(JSON.stringify(scripts)).not.toContain(wmKey);
+    expect(JSON.stringify(scripts)).not.toContain(wmKey.slice(2));
+  });
+
+  it('uses the array position for walletIndices that are not 0-based', () => {
+    const cfg2 = makeConfig({ walletPrivateKeys: [0, 1, 2].map(() => ethers.Wallet.createRandom().privateKey) });
+    const wm2 = new WalletManager(cfg2);
+    const scripts = generateBrowserMintScripts(cfg2, wm2, { url: 'https://example.com/mint', walletIndices: [2], proxy });
+    expect(scripts.walletScripts).toHaveLength(1);
+    expect(scripts.walletScripts[0].walletIndex).toBe(2);
   });
 
   it('relay script has no raw key literal at all', () => {

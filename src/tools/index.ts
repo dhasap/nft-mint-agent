@@ -20,7 +20,7 @@ import { DirectMinter, OpenSeaMinter, parseMintLink, ParsedMintInfo, MintResult,
 import { AutoLister, ListResult } from '../listing';
 import { MintScheduler, MintScheduleInfo, ScheduledMintJob } from '../scheduler';
 import { scrapeContractFromWebsite, ScrapeResult } from '../browser/scrape';
-import { generateBrowserMintScripts, BrowserMintResult, generateMintDetectionScript } from '../browser/inject';
+import { generateBrowserMintScripts, BrowserMintResult } from '../browser/inject';
 import { startSigningProxy, stopSigningProxy, getSigningProxyStatus } from '../browser/signing';
 import { shortAddress, shortTxHash, truncate, isValidAddress, withRetry } from '../utils';
 import { GasOracle, resolveGasMode } from '../gas/oracle';
@@ -106,7 +106,7 @@ export const SKILL_DEFINITION = {
     },
     {
       name: 'approve_seaport',
-      description: 'Approve Seaport (OpenSea) untuk transfer NFT dari wallet. WAJIB dilakukan sebelum listing di OpenSea. Bisa approve per wallet atau batch semua wallet.',
+      description: 'Approve OpenSea conduit (Seaport 1.6) untuk transfer NFT dari wallet (setApprovalForAll ke conduit OpenSea). WAJIB dilakukan sebelum listing di OpenSea. Bisa approve per wallet atau batch semua wallet.',
       parameters: {
         type: 'object',
         properties: {
@@ -281,7 +281,7 @@ export const SKILL_DEFINITION = {
     },
     {
       name: 'browser_mint',
-      description: 'Generate browser scripts untuk minting via website yang membutuhkan Connect Wallet atau server signature. Mode signing: "proxy" (RECOMMENDED — private key tidak pernah masuk browser; jalankan via js() di Browser Use atau paste di console browser lokal) atau "embedded" (legacy — key di browser memory, risiko tinggi). Tool menghasilkan: wallet injection/relay script, auto-click script, multi-wallet rotation, step-by-step guide. FALLBACK: gunakan hanya jika direct contract minting (mint_nft) gagal karena butuh server signature.',
+      description: 'Generate browser scripts untuk minting via website yang membutuhkan Connect Wallet atau server signature. Selalu memakai signing proxy: private key tidak pernah masuk browser maupun output tool (jalankan via js() di Browser Use atau paste di console browser lokal). Tool menghasilkan: wallet injection/relay script, auto-click script, multi-wallet rotation, step-by-step guide. FALLBACK: gunakan hanya jika direct contract minting (mint_nft) gagal karena butuh server signature.',
       parameters: {
         type: 'object',
         properties: {
@@ -296,12 +296,12 @@ export const SKILL_DEFINITION = {
           },
           signing: {
             type: 'string',
-            enum: ['proxy', 'embedded'],
-            description: "'proxy' = key stay di agent (aman, default). 'embedded' = key di browser (legacy, berisiko).",
+            enum: ['proxy'],
+            description: "Selalu 'proxy' (private key tetap di agent). Parameter lama, boleh dikosongkan.",
           },
           publish: {
             type: 'boolean',
-            description: 'Proxy: buat tunnel publik untuk Browser Use cloud (default true). false = localhost saja (browser lokal).',
+            description: 'Buat tunnel publik cloudflared ke signing proxy (default false). Biarkan false: browser cloud tetap bisa lewat bridge mode (window.__signQ + bridge-client.mjs) tanpa membuka endpoint signing ke internet.',
           },
           allowed_contracts: {
             type: 'array', items: { type: 'string' },
@@ -342,11 +342,11 @@ export const SKILL_DEFINITION = {
     },
     {
       name: 'start_signing_proxy',
-      description: 'Start signing proxy untuk browser minting AMAN: private key tidak pernah masuk browser. Server WebSocket berjalan di agent (key di sini), browser cuma dapat relay script (ws url + token + address). Opsional tunnel publik cloudflared (publish=true) agar browser remote Browser Use cloud bisa terhubung. Setiap request signing divalidasi ulang di server (block selector berbahaya, value cap, contract allowlist, chainId). Wajib stop_signing_proxy setelah selesai.',
+      description: 'Start signing proxy untuk browser minting AMAN: private key tidak pernah masuk browser. Server WebSocket berjalan di agent (key di sini), browser cuma dapat relay script (ws url + token + address). Default hanya ws://127.0.0.1. Tunnel publik cloudflared (publish=true) hanya bila benar-benar perlu; browser cloud bisa memakai bridge mode tanpa tunnel. Setiap request signing divalidasi ulang di server (block selector berbahaya, value cap, contract allowlist, chainId). Wajib stop_signing_proxy setelah selesai.',
       parameters: {
         type: 'object',
         properties: {
-          publish: { type: 'boolean', description: 'Buat tunnel publik (cloudflared) untuk browser remote (Browser Use cloud). Default: true. false = hanya ws://127.0.0.1 (browser lokal).' },
+          publish: { type: 'boolean', description: 'Buat tunnel publik (cloudflared) ke signing proxy. Default: false (hanya ws://127.0.0.1). Siapa pun yang punya URL + token bisa meminta tanda tangan, jadi aktifkan hanya bila perlu dan stop segera setelah selesai.' },
           port: { type: 'number', description: 'Port lokal (default 18545)' },
           allowed_contracts: { type: 'array', items: { type: 'string' }, description: 'Allowlist kontrak penerima tx (kosong = semua, selector blocklist tetap aktif)' },
           max_tx_value_eth: { type: 'string', description: 'Cap nilai tx per transaksi dalam ETH (default MAX_MINT_PRICE_ETH)' },
@@ -1059,7 +1059,7 @@ export async function tool_scrape_contract_from_website(params: { url: string })
 export async function tool_browser_mint(params: {
   url: string;
   wallet_indices?: number[];
-  signing?: 'proxy' | 'embedded';
+  signing?: 'proxy';
   publish?: boolean;
   allowed_contracts?: string[];
   max_tx_value_eth?: string;
@@ -1076,55 +1076,46 @@ export async function tool_browser_mint(params: {
   }
 
   try {
-    const signingMode = params.signing === 'proxy' ? 'proxy' : 'embedded';
-    let proxyInfo: { wsUrl: string; token: string; publicUrl: string | null } | null = null;
+    let proxyInfo: { wsUrl: string; token: string; publicUrl: string | null };
     let proxyStarted = false;
 
-    if (signingMode === 'proxy') {
-      const status = getSigningProxyStatus();
-      if (status.running && status.state) {
-        const s = status.state;
-        proxyInfo = { wsUrl: s.publicUrl || s.wsUrl, token: s.token, publicUrl: s.publicUrl };
-      } else {
-        const s = await startSigningProxy({
-          publish: params.publish !== false,
-          allowedContracts: params.allowed_contracts,
-          maxTxValueEth: params.max_tx_value_eth !== undefined ? parseFloat(params.max_tx_value_eth) : undefined,
-          allowOrderSigning: params.allow_order_signing,
-        });
-        proxyInfo = { wsUrl: s.publicUrl || s.wsUrl, token: s.token, publicUrl: s.publicUrl };
-        proxyStarted = true;
-      }
+    const status = getSigningProxyStatus();
+    if (status.running && status.state) {
+      const s = status.state;
+      proxyInfo = { wsUrl: s.publicUrl || s.wsUrl, token: s.token, publicUrl: s.publicUrl };
+    } else {
+      const s = await startSigningProxy({
+        publish: params.publish === true,
+        allowedContracts: params.allowed_contracts,
+        maxTxValueEth: params.max_tx_value_eth !== undefined ? parseFloat(params.max_tx_value_eth) : undefined,
+        allowOrderSigning: params.allow_order_signing,
+      });
+      proxyInfo = { wsUrl: s.publicUrl || s.wsUrl, token: s.token, publicUrl: s.publicUrl };
+      proxyStarted = true;
     }
 
     const scripts = generateBrowserMintScripts(config, walletManager, {
       url: params.url,
       walletIndices: params.wallet_indices,
-      signing: signingMode,
-      proxy: proxyInfo ? { wsUrl: proxyInfo.wsUrl, token: proxyInfo.token } : undefined,
+      proxy: { wsUrl: proxyInfo.wsUrl, token: proxyInfo.token },
       allowedContracts: params.allowed_contracts,
       maxTxValueEth: params.max_tx_value_eth !== undefined ? parseFloat(params.max_tx_value_eth) : undefined,
       allowOrderSigning: params.allow_order_signing,
     });
 
     let message = `🌐 *Browser Minting Scripts Generated*\n\n`;
-    if (signingMode === 'proxy' && proxyInfo) {
-      message += `🔒 *MODE: SIGNING PROXY (private key TIDAK di browser)*\n`;
-      message += `   Relay WS: ${proxyInfo.wsUrl}\n`;
-      message += `   ${proxyInfo.publicUrl ? '🌍 Tunnel publik aktif (Browser Use cloud bisa connect)' : '⚠️ Localhost saja (khusus browser lokal)'}\n`;
-      message += `   ${proxyStarted ? '🆕 Proxy auto-start. WAJIB stop_signing_proxy setelah minting selesai!' : 'ℹ️ Proxy sudah berjalan dari sesi sebelumnya.'}\n\n`;
-    } else {
-      message += `⚠️ *MODE: EMBEDDED (private key di browser memory — LEGACY, berisiko)*\n`;
-      message += `   Lebih aman: signing:"proxy".\n\n`;
-    }
+    message += `🔒 *MODE: SIGNING PROXY (private key TIDAK di browser)*\n`;
+    message += `   Relay WS: ${proxyInfo.wsUrl}\n`;
+    message += `   ${proxyInfo.publicUrl ? '🌍 Tunnel publik aktif — stop segera setelah minting' : '🔐 Localhost saja (browser cloud: pakai bridge mode)'}\n`;
+    message += `   ${proxyStarted ? '🆕 Proxy auto-start. WAJIB stop_signing_proxy setelah minting selesai!' : 'ℹ️ Proxy sudah berjalan dari sesi sebelumnya.'}\n\n`;
     message += `📍 URL: ${params.url}\n`;
     message += `💼 Wallets: ${scripts.walletScripts.length}\n\n`;
 
     message += `📋 *Wallet Injection Scripts:*\n`;
-    for (const ws of scripts.walletScripts) {
+    scripts.walletScripts.forEach((ws, pos) => {
       message += `  🔑 Wallet ${ws.walletIndex}: ${shortAddress(ws.address)}\n`;
-      message += `     Script: data.walletScripts[${ws.walletIndex}].injectScript\n`;
-    }
+      message += `     Script: data.walletScripts[${pos}].injectScript\n`;
+    });
     message += `\n`;
 
     message += `🔄 *Multi-Wallet Rotation Script:*\n`;
@@ -1176,7 +1167,7 @@ export async function tool_start_signing_proxy(params: {
   initialize();
   try {
     const s = await startSigningProxy({
-      publish: params.publish !== false,
+      publish: params.publish === true,
       port: params.port,
       allowedContracts: params.allowed_contracts,
       maxTxValueEth: params.max_tx_value_eth !== undefined ? parseFloat(params.max_tx_value_eth) : undefined,

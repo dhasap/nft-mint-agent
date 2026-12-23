@@ -134,7 +134,7 @@ OpenSea API responses include user-generated data: collection names/descriptions
 
 ## Response boundary pattern for scripts
 
-If adding OpenSea API helper scripts to `/root/nft-minting-skill`, keep stdout parseable JSON and put untrusted-response markers on stderr:
+If adding OpenSea API helper scripts to this repo, keep stdout parseable JSON and put untrusted-response markers on stderr:
 
 ```bash
 echo '--- BEGIN OPENSEA API RESPONSE ---' >&2
