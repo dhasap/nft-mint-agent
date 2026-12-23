@@ -27,6 +27,7 @@ Low-latency fast-mint, scheduled drops, browser fallback, and listing — usable
 - [Three ways to run it](#three-ways-to-run-it)
 - [Fast-mint](#fast-mint)
 - [Fair use](#fair-use)
+- [Pro Pack](#pro-pack-optional-paid)
 - [Tools (19)](#tools-19)
 - [Configuration](#configuration)
 - [Supported chains](#supported-chains)
@@ -115,6 +116,21 @@ drop's rules and the terms of the marketplaces you use:
 - Don't use it to get around a site's bot checks, rate limits, or access controls. Allowlist and
   signed mints need a real proof/signature and cannot be faked.
 - Use burner wallets that hold only what you plan to spend.
+
+## Pro Pack (optional, paid)
+
+This repo is free and MIT licensed, and it stays that way. It mints, schedules and lists from your own wallets.
+
+[NFT Drop Pro Pack](https://agensi.io/skills/nft-drop-pro-pack-check-drops-plan-costs-fix-mints) is a separate set of five read-only skills that I sell on Agensi for $9.99, one-time. It covers the steps before and after a mint:
+
+| | This repo (free) | Pro Pack (paid) |
+|---|---|---|
+| **Before the mint** | Contract detection, schedule and live status | GO, WAIT, NO-GO or UNSURE verdict with red flags, and a cost plan per wallet |
+| **The mint** | Fast-mint, scheduled and browser minting | Not included, you sign in your own wallet or tool |
+| **After the mint** | Seaport listing | Failed mint lookup, arrival check and break-even price |
+| **Private keys** | Uses burner wallet keys from your `.env` | Never asks for one |
+
+You don't need the Pro Pack to use this repo. It doesn't get around wallet limits or allowlists, and it isn't a security audit.
 
 ## Tools (19)
 **Information & detection:** `parse_mint_link` · `detect_contract` · `check_wallets` · `get_mint_schedule` · `get_mint_status` · `scrape_contract_from_website` · `get_skill_health`
